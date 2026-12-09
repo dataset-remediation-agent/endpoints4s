@@ -1,0 +1,22 @@
+name: Lint
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    container: sbtscala/scala-sbt:eclipse-temurin-17.0.13_11_1.10.7_2.13.15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: scalafmt
+        shell: bash
+        run: |
+          sbt -batch scalafmtCheckAll
