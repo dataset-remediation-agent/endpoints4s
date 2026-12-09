@@ -1,0 +1,30 @@
+name: Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    container: sbtscala/scala-sbt:eclipse-temurin-17.0.13_11_1.10.7_2.13.15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        shell: bash
+        run: |
+          sbt -batch update
+      - name: Build
+        shell: bash
+        run: |
+          sbt -batch 'algebraJVM/Test/compile; algebra-circeJVM/Test/compile; algebra-playjsonJVM/Test/compile; json-schemaJVM/Test/compile; json-schema-genericJVM/Test/compile; json-schema-circeJVM/Test/compile; json-schema-playjsonJVM/Test/compile; openapiJVM/Test/compile; pekko-http-server/Test/compile; http4s-server/Test/compile'
+      - name: Run unit tests
+        shell: bash
+        run: |
+          sbt -batch 'algebraJVM/test; algebra-circeJVM/test; algebra-playjsonJVM/test; json-schemaJVM/test; json-schema-genericJVM/test; json-schema-circeJVM/test; json-schema-playjsonJVM/test; openapiJVM/test; pekko-http-server/test; http4s-server/test'
