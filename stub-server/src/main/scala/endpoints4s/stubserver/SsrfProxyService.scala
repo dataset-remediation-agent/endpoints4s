@@ -11,17 +11,17 @@ import scala.util.Try
   */
 object SsrfProxyService {
 
-  // List only the external origins that the stub server is expected to fetch.
-  private val allowedOrigins = List(Uri("https://example.com"), Uri("http://example.com"))
+  // List only the trusted HTTPS origin that the stub server is intended to fetch from.
+  private val allowedOrigins = List(Uri("https://example.com"))
   def fetchUrl(url: String)(implicit
       system: org.apache.pekko.actor.ActorSystem
   ): Future[HttpResponse] = {
     val destination = for {
       requested <- Try(Uri(url)).toOption
       origin <- allowedOrigins.find { allowed =>
-        requested.scheme == allowed.scheme &&
+        requested.scheme.equalsIgnoreCase(allowed.scheme) &&
         requested.authority.userinfo.isEmpty &&
-        requested.authority.host == allowed.authority.host &&
+        requested.authority.host.equalsIgnoreCase(allowed.authority.host) &&
         requested.effectivePort == allowed.effectivePort
       }
     } yield {
