@@ -11,7 +11,7 @@ import scala.util.Try
   */
 object SsrfProxyService {
 
-  // List only the external origins this application is expected to fetch.
+  // List only the external/upstream origins this application is expected to fetch.
   private val allowedOrigins = List(Uri("https://example.com"))
   def fetchUrl(url: String)(implicit
       system: org.apache.pekko.actor.ActorSystem
@@ -20,7 +20,13 @@ object SsrfProxyService {
     //SINK
     val target = Try(Uri(url)).toOption.flatMap { requested =>
       allowedOrigins
-        .find(origin => origin.scheme == requested.scheme && origin.authority == requested.authority)
+        .find { origin =>
+          origin.scheme == requested.scheme &&
+          origin.authority == requested.authority &&
+          origin.authority.host == requested.authority.host &&
+          requested.effectivePort == origin.effectivePort &&
+          requested.authority.userinfo.isEmpty
+        }
         .map(origin => requested.withScheme(origin.scheme).withAuthority(origin.authority))
     }
 
