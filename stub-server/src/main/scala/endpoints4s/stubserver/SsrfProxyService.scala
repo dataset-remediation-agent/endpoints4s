@@ -47,7 +47,7 @@ object SsrfProxyService {
       blocking {
         for {
           uri <- Try(Uri(url)).toOption
-          if (uri.scheme == "http" || uri.scheme == "https") && uri.authority.host.address.nonEmpty
+          if (uri.scheme == "http" || uri.scheme == "https") && uri.authority.host.address.nonEmpty && uri.authority.userinfo.isEmpty
           addresses <- Try(InetAddress.getAllByName(uri.authority.host.address)).toOption
           if addresses.forall(isPublicAddress)
           address <- addresses.headOption
@@ -76,3 +76,4 @@ object SsrfProxyService {
     }
   }
 }
+
