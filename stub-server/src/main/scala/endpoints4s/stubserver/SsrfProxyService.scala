@@ -1,6 +1,6 @@
 package endpoints4s.stubserver
 
-import java.net.{InetAddress, UnknownHostException}
+import java.net.InetAddress
 
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.http.scaladsl.ClientTransport
@@ -19,29 +19,30 @@ object SsrfProxyService {
   def fetchUrl(url: String)(implicit
       system: org.apache.pekko.actor.ActorSystem
   ): Future[HttpResponse] = {
+    val rejected = HttpResponse(StatusCodes.BadRequest, entity = "A public HTTP(S) URL is required")
     implicit val ec: scala.concurrent.ExecutionContext = system.dispatcher
 
-    def refused: Future[HttpResponse] =
-      Future.successful(HttpResponse(StatusCodes.BadRequest, entity = "A public HTTP(S) URL is required"))
-
-    Try(Uri(url)).toOption match {
-      case Some(target)
-          if (target.scheme == "http" || target.scheme == "https") &&
-            !target.authority.host.isEmpty && target.authority.userinfo.isEmpty =>
+    Try(Uri(url)).toOption.filter { target =>
+      (target.scheme == "http" || target.scheme == "https") &&
+      target.authority.host.address.nonEmpty && target.authority.userinfo.isEmpty
+    } match {
+      case None => Future.successful(rejected)
+      case Some(target) =>
+        val host = target.authority.host.address
         Future {
           blocking {
-            try InetAddress.getAllByName(target.authority.host.address()).toList
-            catch { case _: UnknownHostException => Nil }
+            Try(InetAddress.getAllByName(host)).toOption.flatMap { addresses =>
+              if (addresses.nonEmpty && addresses.forall(isPublicAddress)) addresses.headOption else None
+            }
           }
-        }.flatMap {
-          case addresses @ (address :: _) if addresses.forall(isPublicAddress) =>
+        }(system.dispatchers.lookup("pekko.actor.default-blocking-io-dispatcher")).flatMap {
+          case None => Future.successful(rejected)
+          case Some(address) =>
             // Pin TCP to the checked IP while retaining the URI hostname for Host and TLS.
             val settings = ConnectionPoolSettings(system).withTransport(PinnedTransport(address))
             // singleRequest returns redirect responses without following them.
             Http().singleRequest(HttpRequest(uri = target), settings = settings)
-          case _ => refused
         }
-      case _ => refused
     }
   }
 
@@ -57,11 +58,13 @@ object SsrfProxyService {
 
   private def isPublicAddress(address: InetAddress): Boolean = {
     // The JVM normalizes IPv4-mapped IPv6 addresses to four-byte IPv4 addresses.
-    val bytes = address.getAddress.map(_ & 0xff)
-    if (bytes.length == 4) {
-      val a = bytes(0)
-      val b = bytes(1)
-      val c = bytes(2)
+    val octets = address.getAddress.map(_ & 0xff)
+    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+        address.isSiteLocalAddress || address.isMulticastAddress) false
+    else if (octets.length == 4) {
+      val a = octets(0)
+      val b = octets(1)
+      val c = octets(2)
       a > 0 && a < 224 && a != 10 && a != 127 &&
       !(a == 100 && b >= 64 && b <= 127) &&
       !(a == 169 && b == 254) &&
@@ -70,12 +73,12 @@ object SsrfProxyService {
       !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) &&
       !(a == 203 && b == 0 && c == 113)
     } else {
-      // Only global unicast; exclude IETF special assignments, documentation and 6to4.
-      bytes.length == 16 && (bytes(0) & 0xe0) == 0x20 &&
-      !(bytes(0) == 0x20 && bytes(1) == 0x01 &&
-        (bytes(2) < 2 || (bytes(2) == 0x0d && bytes(3) == 0xb8))) &&
-      !(bytes(0) == 0x20 && bytes(1) == 0x02) &&
-      !(bytes(0) == 0x3f && bytes(1) == 0xff)
+      // Only global unicast IPv6; exclude IETF special assignments, documentation and 6to4.
+      octets.length == 16 && (octets(0) & 0xe0) == 0x20 &&
+      !(octets(0) == 0x20 && octets(1) == 0x01 &&
+        (octets(2) < 2 || (octets(2) == 0x0d && octets(3) == 0xb8))) &&
+      !(octets(0) == 0x20 && octets(1) == 0x02) &&
+      !(octets(0) == 0x3f && (octets(1) & 0xf0) == 0xf0)
     }
   }
-}
+
