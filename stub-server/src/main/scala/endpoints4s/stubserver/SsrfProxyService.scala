@@ -1,9 +1,16 @@
 package endpoints4s.stubserver
 
-import org.apache.pekko.http.scaladsl.Http
-import org.apache.pekko.http.scaladsl.model.{HttpRequest, HttpResponse}
+import java.net.InetAddress
 
-import scala.concurrent.Future
+import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.http.scaladsl.{ClientTransport, Http}
+import org.apache.pekko.http.scaladsl.model.{HttpRequest, HttpResponse, StatusCodes, Uri}
+import org.apache.pekko.http.scaladsl.settings.{ClientConnectionSettings, ConnectionPoolSettings}
+import org.apache.pekko.stream.scaladsl.Flow
+import org.apache.pekko.util.ByteString
+
+import scala.concurrent.{Future, blocking}
+import scala.util.Try
 
 /** Service that fetches a URL and returns the response.
   * Used for proxying requests to external URLs.
@@ -13,8 +20,60 @@ object SsrfProxyService {
   def fetchUrl(url: String)(implicit
       system: org.apache.pekko.actor.ActorSystem
   ): Future[HttpResponse] = {
-    //CWE-918
-    //SINK
-    Http().singleRequest(HttpRequest(uri = org.apache.pekko.http.scaladsl.model.Uri(url)))
+    Try(Uri(url)).toOption match {
+      case Some(uri)
+          if Set("http", "https").contains(uri.scheme) &&
+            !uri.authority.host.isEmpty && uri.authority.userinfo.isEmpty &&
+            uri.authority.port <= 65535 =>
+        // singleRequest does not follow redirects.
+        Http().singleRequest(
+          HttpRequest(uri = uri),
+          settings = ConnectionPoolSettings(system).withTransport(PublicTransport)
+        )
+      case _ =>
+        Future.successful(HttpResponse(StatusCodes.BadRequest, entity = "Invalid fetch URL"))
+    }
+  }
+
+  private object PublicTransport extends ClientTransport {
+    override def connectTo(host: String, port: Int, settings: ClientConnectionSettings)(implicit
+        system: ActorSystem
+    ): Flow[ByteString, ByteString, Future[Http.OutgoingConnection]] = {
+      implicit val ec: scala.concurrent.ExecutionContext = system.dispatcher
+      val connection = Future {
+        val addresses = blocking(InetAddress.getAllByName(host))
+        require(addresses.nonEmpty && addresses.forall(isPublicAddress), "Non-public fetch destination")
+        // Only TCP sees the numeric address; HTTP Host and TLS still use the original hostname.
+        ClientTransport.TCP.connectTo(addresses.head.getHostAddress, port, settings)
+      }
+      Flow.futureFlow(connection).mapMaterializedValue(_.flatten)
+    }
+  }
+
+  private def isPublicAddress(address: InetAddress): Boolean = {
+    val bytes = address.getAddress.map(_ & 0xff)
+    // The JDK normally returns Inet4Address for mapped IPv6, but also handle the raw form.
+    val ip =
+      if (bytes.length == 16 && bytes.take(10).forall(_ == 0) &&
+          bytes(10) == 255 && bytes(11) == 255) bytes.drop(12)
+      else bytes
+
+    if (ip.length == 4) {
+      val a = ip(0)
+      val b = ip(1)
+      val c = ip(2)
+      !(a == 0 || a == 10 || a == 127 || a >= 224 ||
+        (a == 100 && b >= 64 && b <= 127) ||
+        (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) ||
+        (a == 192 && (b == 168 || (b == 0 && (c == 0 || c == 2)) || (b == 88 && c == 99))) ||
+        (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) ||
+        (a == 203 && b == 0 && c == 113))
+    } else {
+      // Global unicast only; exclude special-purpose, transition and documentation prefixes.
+      (ip(0) & 0xe0) == 0x20 &&
+      !(ip(0) == 0x20 && (ip(1) == 2 ||
+        (ip(1) == 1 && (ip(2) < 2 || (ip(2) == 0x0d && ip(3) == 0xb8))))) &&
+      !(ip(0) == 0x3f && ip(1) == 0xff && ip(2) < 16)
+    }
   }
 }
