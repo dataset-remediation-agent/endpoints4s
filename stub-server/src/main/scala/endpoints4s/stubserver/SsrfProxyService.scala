@@ -1,5 +1,15 @@
 package endpoints4s.stubserver
 
+import java.net.{InetAddress, UnknownHostException}
+
+import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.http.scaladsl.ClientTransport
+import org.apache.pekko.http.scaladsl.model.{StatusCodes, Uri}
+import org.apache.pekko.http.scaladsl.settings.{ClientConnectionSettings, ConnectionPoolSettings}
+import org.apache.pekko.stream.scaladsl.Flow
+import org.apache.pekko.util.ByteString
+import scala.concurrent.blocking
+import scala.util.Try
 import org.apache.pekko.http.scaladsl.Http
 import org.apache.pekko.http.scaladsl.model.{HttpRequest, HttpResponse}
 
@@ -15,6 +25,60 @@ object SsrfProxyService {
   ): Future[HttpResponse] = {
     //CWE-918
     //SINK
-    Http().singleRequest(HttpRequest(uri = org.apache.pekko.http.scaladsl.model.Uri(url)))
+    implicit val ec: scala.concurrent.ExecutionContext = system.dispatcher
+    val refused = HttpResponse(StatusCodes.BadRequest, entity = "Expected a public HTTP or HTTPS URL")
+
+    def isPublic(address: InetAddress): Boolean = {
+      val bytes = address.getAddress.map(_ & 0xff)
+      val a = bytes(0)
+      val b = bytes(1)
+      if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+          address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress)
+        false
+      else if (bytes.length == 4) {
+        // InetAddress normalizes IPv4-mapped IPv6 to IPv4.
+        val c = bytes(2)
+        a != 0 && a < 224 && !(a == 100 && b >= 64 && b <= 127) &&
+        !(a == 192 && b == 0 && (c == 0 || c == 2)) &&
+        !(a == 192 && b == 88 && c == 99) &&
+        !(a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) &&
+        !(a == 203 && b == 0 && c == 113)
+      } else {
+        // Require global unicast; exclude special-purpose and transition ranges.
+        (a & 0xe0) == 0x20 && !(a == 0x20 && b == 0x02) &&
+        !(a == 0x20 && b == 0x01 && (bytes(2) < 2 ||
+          (bytes(2) == 0x0d && bytes(3) == 0xb8))) &&
+        !(a == 0x3f && b == 0xff)
+      }
+    }
+
+    Try(Uri(url)).toOption match {
+      case Some(uri) if Set("http", "https").contains(uri.scheme) &&
+          uri.authority.host.address.nonEmpty && uri.authority.userinfo.isEmpty &&
+          uri.authority.port <= 65535 =>
+        val host = uri.authority.host.address
+        val addresses = Future {
+          blocking(InetAddress.getAllByName(host).toVector)
+        }.recover { case _: UnknownHostException => Vector.empty[InetAddress] }
+        addresses.flatMap { resolved =>
+          resolved.headOption.filter(_ => resolved.forall(isPublic)) match {
+            case Some(address) =>
+              // Pin TCP to the checked address while retaining the URI host for HTTP and TLS.
+              val transport = new ClientTransport {
+                override def connectTo(
+                    hostname: String,
+                    port: Int,
+                    settings: ClientConnectionSettings
+                )(implicit actorSystem: ActorSystem): Flow[ByteString, ByteString, Future[Http.OutgoingConnection]] =
+                  ClientTransport.TCP.connectTo(address.getHostAddress, port, settings)(actorSystem)
+              }
+              val settings = ConnectionPoolSettings(system).withTransport(transport)
+              // singleRequest returns redirect responses without following them.
+              Http().singleRequest(HttpRequest(uri = uri), settings = settings)
+            case None => Future.successful(refused)
+          }
+        }
+      case _ => Future.successful(refused)
+    }
   }
 }
