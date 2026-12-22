@@ -27,7 +27,7 @@ object SsrfProxyService {
         val b = bytes(1)
         val c = bytes(2)
         // The JVM represents IPv4-mapped IPv6 addresses as IPv4 addresses.
-        !(address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress ||
+        !(address.isAnyLocalAddress || address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress ||
           a == 0 || a >= 224 || (a == 100 && b >= 64 && b <= 127) ||
           (a == 192 && b == 0 && (c == 0 || c == 2)) || (a == 192 && b == 88 && c == 99) ||
           (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) ||
@@ -37,7 +37,8 @@ object SsrfProxyService {
         (bytes(0) & 0xe0) == 0x20 &&
         !(bytes(0) == 0x20 && (bytes(1) == 2 || (bytes(1) == 1 &&
           (bytes(2) <= 1 || (bytes(2) == 0x0d && bytes(3) == 0xb8))))) &&
-        !(bytes(0) == 0x3f && bytes(1) == 0xff && (bytes(2) & 0xf0) == 0)
+        !(bytes(0) == 0x3f && bytes(1) == 0xff && (bytes(2) & 0xf0) == 0) &&
+        !(bytes(0) == 0x3f && bytes(1) == 0xff)
       }
     }
 
