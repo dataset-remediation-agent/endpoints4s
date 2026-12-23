@@ -1,6 +1,6 @@
 package endpoints4s.stubserver
 
-import scalaj.http.Http
+import scalaj.http.{Http, HttpOptions}
 
 /** Service that fetches HTTPS URLs using the default TLS verification.
   * Used when handling /https-fetch requests.
