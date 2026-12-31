@@ -1,8 +1,8 @@
 package endpoints4s.stubserver
 
-import scalaj.http.{Http, HttpOptions}
+import scalaj.http.Http
 
-/** Service that fetches HTTPS URLs with SSL certificate validation disabled.
+/** Service that fetches HTTPS URLs using the JVM's default TLS verification.
   * Used when handling /https-fetch requests.
   */
 object HttpsFetchService {
@@ -23,7 +23,6 @@ object HttpsFetchService {
     val query = Option(requested.getRawQuery).fold("")(value => s"?$value")
     val target = java.net.URI.create(s"$origin$path$query")
     Http(target.toASCIIString)
-      .option(HttpOptions.allowUnsafeSSL)
       .option(connection => connection.setInstanceFollowRedirects(false))
       .asString
       .body
